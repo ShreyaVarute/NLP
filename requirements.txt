@@ -15,7 +15,7 @@ flwr-datasets==0.1.0
 opacus==1.4.0
 
 # ── Explanation Generation ───────────────────────────
-sentencepiece==0.1.99
+sentencepiece>=0.1.99
 rouge-score==0.1.2
 nltk==3.8.1
 textstat==0.7.3

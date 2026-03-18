@@ -15,7 +15,7 @@ def clean_email_text(text: str):
         return ""
 
     text = text.lower()
-
+    
     # remove html tags
     text = re.sub(r'<.*?>', ' ', text)
 

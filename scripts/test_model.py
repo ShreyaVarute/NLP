@@ -1,6 +1,9 @@
 """
-Test the trained phishing detection model on custom emails.
-Run: python scripts/test_model.py
+Test the trained phishing detection model on custom emails
+AND full test dataset evaluation.
+
+Run:
+python scripts/test_model.py
 """
 
 import sys
@@ -8,14 +11,40 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import torch
+import pandas as pd
+import re
+
 from transformers import DistilBertTokenizer
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, confusion_matrix
+
 from src.detection.model import PhishingDetector
 
 
+# ---------------------------------------------------------
+# SAME CLEANING AS TRAINING (VERY IMPORTANT)
+# ---------------------------------------------------------
+def clean_email_text(text):
+    if not isinstance(text, str):
+        return ""
+
+    text = re.sub(r'<.*?>', ' ', text)
+    text = re.sub(r'http\S+|www\S+', ' urltoken ', text)
+    text = re.sub(r'\S+@\S+', ' emailtoken ', text)
+    text = re.sub(r'\d+', ' numtoken ', text)
+    text = text.lower()
+    text = re.sub(r'\s+', ' ', text)
+
+    return text.strip()
+
+
+# ---------------------------------------------------------
+# SINGLE EMAIL PREDICTION
+# ---------------------------------------------------------
 def predict_email(model, tokenizer, text: str, device: str):
-    """Predict whether a single email is phishing or legitimate."""
 
     model.eval()
+
+    text = clean_email_text(text)
 
     encoding = tokenizer(
         text,
@@ -37,14 +66,69 @@ def predict_email(model, tokenizer, text: str, device: str):
 
     phish_prob = probs[0][1].item()
     legit_prob = probs[0][0].item()
+    confidence = max(phish_prob, legit_prob)
 
-    return label, phish_prob, legit_prob
+    return label, phish_prob, legit_prob, confidence
 
 
+# ---------------------------------------------------------
+# FULL DATASET EVALUATION (FOR PAPER)
+# ---------------------------------------------------------
+def evaluate_full_dataset(model, tokenizer, device):
+
+    print("\n" + "=" * 70)
+    print("FULL TEST DATASET EVALUATION")
+    print("=" * 70)
+
+    df = pd.read_csv("data/processed/test.csv")
+
+    preds = []
+    labels = []
+
+    model.eval()
+
+    for text, label in zip(df["text"], df["label"]):
+
+        text = clean_email_text(text)
+
+        encoding = tokenizer(
+            text,
+            padding="max_length",
+            truncation=True,
+            max_length=256,
+            return_tensors="pt"
+        )
+
+        input_ids = encoding["input_ids"].to(device)
+        attention_mask = encoding["attention_mask"].to(device)
+
+        with torch.no_grad():
+            logits = model(input_ids, attention_mask)
+            pred = torch.argmax(logits, dim=1).item()
+
+        preds.append(pred)
+        labels.append(label)
+
+    acc = accuracy_score(labels, preds)
+    f1 = f1_score(labels, preds)
+    precision = precision_score(labels, preds)
+    recall = recall_score(labels, preds)
+
+    print(f"Accuracy  : {acc:.4f}")
+    print(f"F1 Score  : {f1:.4f}")
+    print(f"Precision : {precision:.4f}")
+    print(f"Recall    : {recall:.4f}")
+
+    print("\nConfusion Matrix:")
+    print(confusion_matrix(labels, preds))
+
+
+# ---------------------------------------------------------
+# MAIN
+# ---------------------------------------------------------
 def main():
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-
     model_path = "models/distilbert_baseline/best_model.pt"
 
     if not os.path.exists(model_path):
@@ -59,6 +143,9 @@ def main():
 
     tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased")
 
+    # ---------------------------------------------------------
+    # CUSTOM TEST EMAILS
+    # ---------------------------------------------------------
     test_emails = [
         {"text": "URGENT: Your PayPal account has been suspended. Verify immediately.", "expected": "PHISHING"},
         {"text": "Security Alert: Confirm your bank credentials within 24 hours.", "expected": "PHISHING"},
@@ -73,35 +160,39 @@ def main():
         {"text": "Your Amazon order has shipped and will arrive tomorrow.", "expected": "LEGITIMATE"},
     ]
 
-    print("=" * 70)
-    print("PHISHING EMAIL DETECTION TEST")
+    print("\n" + "=" * 70)
+    print("CUSTOM EMAIL TEST")
     print("=" * 70)
 
     correct = 0
 
     for i, email in enumerate(test_emails):
 
-        label, phish_prob, legit_prob = predict_email(
+        label, phish_prob, legit_prob, confidence = predict_email(
             model, tokenizer, email["text"], device
         )
 
         is_correct = label == email["expected"]
-
-        if is_correct:
-            correct += 1
+        correct += int(is_correct)
 
         status = "✓" if is_correct else "✗"
 
         print(f"\n[{i+1}] {status}")
         print("Expected:", email["expected"])
         print("Predicted:", label)
-        print(f"Phishing probability: {phish_prob:.4f}")
-        print(f"Legitimate probability: {legit_prob:.4f}")
+        print(f"Phishing prob: {phish_prob:.4f}")
+        print(f"Legit prob   : {legit_prob:.4f}")
+        print(f"Confidence   : {confidence:.4f}")
         print("Email:", email["text"])
 
     print("\n" + "=" * 70)
-    print(f"Accuracy on test samples: {correct}/{len(test_emails)} ({100*correct/len(test_emails):.1f}%)")
+    print(f"Accuracy (custom): {correct}/{len(test_emails)} ({100*correct/len(test_emails):.1f}%)")
     print("=" * 70)
+
+    # ---------------------------------------------------------
+    # FULL DATASET EVALUATION
+    # ---------------------------------------------------------
+    evaluate_full_dataset(model, tokenizer, device)
 
 
 if __name__ == "__main__":
